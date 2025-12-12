@@ -1,0 +1,169 @@
+# Teknofest SIHA Kamikaze - Utils Module
+# Yardımcı fonksiyonlar
+
+import logging
+from datetime import datetime
+from typing import Optional
+import time
+
+# Logging setup
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger('kamikaze')
+
+
+def get_server_time() -> dict:
+    """
+    Sunucu saati formatında zaman döndür.
+    Format: gün/saat/dakika/saniye/milisaniye
+    
+    Returns:
+        dict: Sunucu saati formatında zaman bilgisi
+    """
+    now = datetime.now()
+    return {
+        "gun": now.day,
+        "saat": now.hour,
+        "dakika": now.minute,
+        "saniye": now.second,
+        "milisaniye": int(now.microsecond / 1000)
+    }
+
+
+def format_server_time(time_dict: dict) -> str:
+    """
+    Sunucu saati dict'ini string formatına çevir.
+    
+    Args:
+        time_dict: Sunucu saati formatında dict
+        
+    Returns:
+        str: "DD/HH:MM:SS.mmm" formatında string
+    """
+    return f"{time_dict['gun']:02d}/{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
+
+
+class Timer:
+    """
+    2 saniyelik deadline takibi içinTimer sınıfı.
+    QR metni dalış bitiminden en geç 2 saniye sonra gönderilmeli.
+    """
+    
+    def __init__(self, deadline_seconds: float = 2.0):
+        """
+        Timer'ı başlat.
+        
+        Args:
+            deadline_seconds: Deadline süresi (varsayılan 2 saniye)
+        """
+        self.deadline_seconds = deadline_seconds
+        self.start_time: Optional[float] = None
+        self.is_running = False
+    
+    def start(self) -> None:
+        """Timer'ı başlat."""
+        self.start_time = time.time()
+        self.is_running = True
+        logger.info(f"Timer started with {self.deadline_seconds}s deadline")
+    
+    def stop(self) -> float:
+        """
+        Timer'ı durdur ve geçen süreyi döndür.
+        
+        Returns:
+            float: Geçen süre (saniye)
+        """
+        if not self.is_running:
+            return 0.0
+        
+        elapsed = time.time() - self.start_time
+        self.is_running = False
+        logger.info(f"Timer stopped. Elapsed: {elapsed:.3f}s")
+        return elapsed
+    
+    def elapsed(self) -> float:
+        """
+        Şu ana kadar geçen süreyi döndür.
+        
+        Returns:
+            float: Geçen süre (saniye)
+        """
+        if not self.is_running or self.start_time is None:
+            return 0.0
+        return time.time() - self.start_time
+    
+    def remaining(self) -> float:
+        """
+        Deadline'a kalan süreyi döndür.
+        
+        Returns:
+            float: Kalan süre (saniye), negatif olabilir
+        """
+        return self.deadline_seconds - self.elapsed()
+    
+    def is_expired(self) -> bool:
+        """
+        Deadline geçti mi kontrol et.
+        
+        Returns:
+            bool: True ise deadline geçmiş
+        """
+        return self.elapsed() >= self.deadline_seconds
+    
+    def check_deadline(self) -> bool:
+        """
+        Deadline kontrolü yap ve uyarı logla.
+        
+        Returns:
+            bool: True ise hala zaman var
+        """
+        remaining = self.remaining()
+        if remaining <= 0:
+            logger.warning(f"DEADLINE EXPIRED! Over by {-remaining:.3f}s")
+            return False
+        elif remaining < 0.5:
+            logger.warning(f"CRITICAL: Only {remaining:.3f}s remaining!")
+        return True
+
+
+class FrameRateLimiter:
+    """
+    Telemetri gönderim hızını kontrol etmek için rate limiter.
+    Şartname: min 1 Hz - max 5 Hz, 2 Hz üstü 400 hatası
+    Güvenli değer: 1 Hz
+    """
+    
+    def __init__(self, fps: float = 1.0):
+        """
+        Rate limiter'ı başlat.
+        
+        Args:
+            fps: Saniyede gönderilecek frame sayısı (varsayılan 1 Hz)
+        """
+        self.interval = 1.0 / fps
+        self.last_time: Optional[float] = None
+    
+    def should_send(self) -> bool:
+        """
+        Telemetri gönderilmeli mi kontrol et.
+        
+        Returns:
+            bool: True ise gönderilmeli
+        """
+        now = time.time()
+        
+        if self.last_time is None:
+            self.last_time = now
+            return True
+        
+        if now - self.last_time >= self.interval:
+            self.last_time = now
+            return True
+        
+        return False
+    
+    def reset(self) -> None:
+        """Rate limiter'ı sıfırla."""
+        self.last_time = None
