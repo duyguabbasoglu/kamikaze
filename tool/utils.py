@@ -14,17 +14,16 @@ logging.basicConfig(
 logger = logging.getLogger('kamikaze')
 
 
-def get_server_time() -> dict:
+def get_gps_time() -> dict:
     """
-    Sunucu saati formatında zaman döndür.
-    Format: gün/saat/dakika/saniye/milisaniye
+    GPS saati formatı - telemetri için.
+    NOT: Telemetri gps_saati alanında 'gun' YOK!
     
     Returns:
-        dict: Sunucu saati formatında zaman bilgisi
+        dict: GPS saati (saat, dakika, saniye, milisaniye)
     """
     now = datetime.now()
     return {
-        "gun": now.day,
         "saat": now.hour,
         "dakika": now.minute,
         "saniye": now.second,
@@ -32,17 +31,57 @@ def get_server_time() -> dict:
     }
 
 
-def format_server_time(time_dict: dict) -> str:
+def get_kamikaze_time() -> dict:
     """
-    Sunucu saati dict'ini string formatına çevir.
+    Kamikaze zamanları için saat formatı.
+    NOT: Kamikaze zamanlarında 'gun' YOK!
+    
+    Returns:
+        dict: Zaman (saat, dakika, saniye, milisaniye)
+    """
+    now = datetime.now()
+    return {
+        "saat": now.hour,
+        "dakika": now.minute,
+        "saniye": now.second,
+        "milisaniye": int(now.microsecond / 1000)
+    }
+
+
+def parse_server_time(response_data: dict) -> dict:
+    """
+    Sunucu cevabından zaman bilgisini parse et.
+    Sunucu cevabında 'gun' alanı VAR.
     
     Args:
-        time_dict: Sunucu saati formatında dict
+        response_data: Sunucu cevabı
         
     Returns:
-        str: "DD/HH:MM:SS.mmm" formatında string
+        dict: Sunucu saati (gun, saat, dakika, saniye, milisaniye)
     """
-    return f"{time_dict['gun']:02d}/{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
+    return {
+        "gun": response_data.get('gun', 0),
+        "saat": response_data.get('saat', 0),
+        "dakika": response_data.get('dakika', 0),
+        "saniye": response_data.get('saniye', 0),
+        "milisaniye": response_data.get('milisaniye', 0)
+    }
+
+
+def format_time(time_dict: dict) -> str:
+    """
+    Zaman dict'ini string formatına çevir.
+    
+    Args:
+        time_dict: Zaman formatında dict
+        
+    Returns:
+        str: "HH:MM:SS.mmm" veya "DD/HH:MM:SS.mmm" formatında string
+    """
+    if 'gun' in time_dict:
+        return f"{time_dict['gun']:02d}/{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
+    else:
+        return f"{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
 
 
 class Timer:

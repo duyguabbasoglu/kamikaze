@@ -1,0 +1,58 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Kamikaze Bilgisi v1",
+    "description": "Kamikaze gorev sonucu - sunucuya gonderilir",
+    "type": "object",
+    "required": [
+        "kamikazeBaslangicZamani",
+        "kamikazeBitisZamani",
+        "qrMetni"
+    ],
+    "properties": {
+        "kamikazeBaslangicZamani": {
+            "$ref": "#/definitions/KamikazeZamani"
+        },
+        "kamikazeBitisZamani": {
+            "$ref": "#/definitions/KamikazeZamani"
+        },
+        "qrMetni": {
+            "type": "string",
+            "description": "QR koddan okunan metin"
+        }
+    },
+    "definitions": {
+        "KamikazeZamani": {
+            "type": "object",
+            "description": "Kamikaze zaman bilgisi - gun YOKTUR!",
+            "required": [
+                "saat",
+                "dakika",
+                "saniye",
+                "milisaniye"
+            ],
+            "properties": {
+                "saat": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 23
+                },
+                "dakika": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                },
+                "saniye": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                },
+                "milisaniye": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 999
+                }
+            },
+            "additionalProperties": false
+        }
+    }
+}

@@ -209,27 +209,25 @@ class KamikazePipeline:
         
         # Telemetri gönder (1 Hz)
         if self.telemetry_limiter.should_send():
-            # Dokümana göre telemetri alanları (placeholder değerlerle)
+            # Yarışma dokümanına uygun telemetri alanları
+            # NOT: Placeholder değerler - gerçek uçuşta GPS/IMU'dan alınacak
             telemetry_data = {
                 'takim_numarasi': self.comms._team_id or 0,
-                'iha_enlem': 0.0,      # TODO: GPS'ten al
-                'iha_boylam': 0.0,     # TODO: GPS'ten al
-                'iha_irtifa': 0.0,     # TODO: GPS'ten al
-                'iha_dipiha_aci': 0.0, # TODO: Gimbal'dan al
-                'iha_dikey_hiz': 0.0,  # TODO: Hesapla
-                'iha_yatis': 0.0,      # TODO: IMU'dan al
-                'iha_yonelme': 0.0,    # TODO: IMU'dan al
-                'iha_kilitlenme_durumu': 0,  # 0: unlocked, 1: locked
-                'otonom_kalkis': 0,
-                'hedef_merkez_x': result['guidance_cmd'].pixel_x if result['guidance_cmd'] else 0,
-                'hedef_merkez_y': result['guidance_cmd'].pixel_y if result['guidance_cmd'] else 0,
-                'hedef_genislik': 0,
-                'hedef_yukseklik': 0,
-                'gps_saati': self.comms.get_local_server_time(),
-                # Ek debug alanları
-                'frame_id': self.frame_count,
-                'station_detected': result['station_detected'],
-                'qr_detected': result['qr_detected']
+                'iha_enlem': 0.0,           # GPS'ten - ondalık enlem
+                'iha_boylam': 0.0,          # GPS'ten - ondalık boylam
+                'iha_irtifa': 0,            # Yere göre metre
+                'iha_dikilme': 0,           # Pitch açısı (-90 to +90)
+                'iha_yonelme': 0,           # Heading (0 to 360)
+                'iha_yatis': 0,             # Roll açısı (-90 to +90)
+                'iha_hiz': 0,               # Yer hızı m/s
+                'iha_batarya': 100,         # Batarya yüzdesi
+                'iha_otonom': 1,            # 1=otonom, 0=manuel
+                'iha_kilitlenme': 1 if result['station_detected'] else 0,
+                'hedef_merkez_X': result['guidance_cmd'].pixel_x if result['guidance_cmd'] else 0,
+                'hedef_merkez_Y': result['guidance_cmd'].pixel_y if result['guidance_cmd'] else 0,
+                'hedef_genislik': 0,        # Hedef bbox genişlik
+                'hedef_yukseklik': 0,       # Hedef bbox yükseklik
+                'gps_saati': self.comms.get_gps_time()  # saat/dakika/saniye/milisaniye (gun YOK!)
             }
             self.comms.send_telemetry(telemetry_data)
         
@@ -305,6 +303,10 @@ class KamikazePipeline:
                 # Frame işle
                 result = self.process_frame(frame)
                 
+                # Station tespit edildiğinde otomatik dalış başlat
+                if result['station_detected'] and not self.dive_started:
+                    self.start_dive()
+                
                 # Görüntü göster
                 if self.show_display:
                     display = draw_detections(frame, result['detections'])
@@ -316,6 +318,10 @@ class KamikazePipeline:
                     
                     if result['qr_text']:
                         status += f" | Text: {result['qr_text']}"
+                    
+                    if self.dive_started:
+                        remaining = self.qr_deadline_timer.remaining()
+                        status += f" | DIVE: {remaining:.1f}s"
                     
                     cv2.putText(display, status, (10, 30),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
@@ -330,10 +336,15 @@ class KamikazePipeline:
                     elif key == ord('f'):  # 'f' tuşu ile bitir
                         self.finish_dive()
                 
-                # QR decode olduysa
-                if result['qr_decoded'] and self.dive_started:
-                    # 2 saniye beklemeden gönder
+                # QR decode olduysa - GOREV TAMAMLANDI
+                if result['qr_decoded']:
+                    logger.info("QR DECODED - KAMIKAZE GOREVI TAMAMLANIYOR")
+                    if not self.dive_started:
+                        # Dalış başlatılmamışsa şimdi başlat
+                        self.start_dive()
+                    # Hemen gönder ve çık
                     self.finish_dive()
+                    logger.info("KAMIKAZE GOREVI TAMAMLANDI!")
                     break
                     
         except KeyboardInterrupt:
@@ -371,6 +382,10 @@ class KamikazePipeline:
                 # Frame işle
                 result = self.process_frame(frame)
                 
+                # Station tespit edildiğinde otomatik dalış başlat
+                if result['station_detected'] and not self.dive_started:
+                    self.start_dive()
+                
                 # Görüntü göster
                 if self.show_display:
                     display = draw_detections(frame, result['detections'])
@@ -397,10 +412,13 @@ class KamikazePipeline:
                     elif key == ord('f'):
                         self.finish_dive()
                 
-                # Deadline kontrolü
-                if self.dive_started and self.qr_decoded:
+                # QR decode olduysa - GOREV TAMAMLANDI
+                if result['qr_decoded']:
+                    logger.info("QR DECODED - KAMIKAZE GOREVI TAMAMLANIYOR")
+                    if not self.dive_started:
+                        self.start_dive()
                     self.finish_dive()
-                    # Dalış tamamlandı, çık
+                    logger.info("KAMIKAZE GOREVI TAMAMLANDI!")
                     break
                     
         except KeyboardInterrupt:

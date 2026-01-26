@@ -1,0 +1,145 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Telemetri Paketi v1",
+    "description": "IHA telemetri verisi - sunucuya gonderilir",
+    "type": "object",
+    "required": [
+        "takim_numarasi",
+        "iha_enlem",
+        "iha_boylam",
+        "iha_irtifa",
+        "iha_dikilme",
+        "iha_yonelme",
+        "iha_yatis",
+        "iha_hiz",
+        "iha_batarya",
+        "iha_otonom",
+        "iha_kilitlenme",
+        "hedef_merkez_X",
+        "hedef_merkez_Y",
+        "hedef_genislik",
+        "hedef_yukseklik",
+        "gps_saati"
+    ],
+    "properties": {
+        "takim_numarasi": {
+            "type": "integer",
+            "description": "Takim numarasi"
+        },
+        "iha_enlem": {
+            "type": "number",
+            "description": "Ondalik enlem"
+        },
+        "iha_boylam": {
+            "type": "number",
+            "description": "Ondalik boylam"
+        },
+        "iha_irtifa": {
+            "type": "number",
+            "description": "Yere gore metre"
+        },
+        "iha_dikilme": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90,
+            "description": "Pitch acisi (derece)"
+        },
+        "iha_yonelme": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 360,
+            "description": "Heading (derece)"
+        },
+        "iha_yatis": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90,
+            "description": "Roll acisi (derece)"
+        },
+        "iha_hiz": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Yer hizi (m/s)"
+        },
+        "iha_batarya": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Batarya yuzdesi"
+        },
+        "iha_otonom": {
+            "type": "integer",
+            "enum": [
+                0,
+                1
+            ],
+            "description": "1=otonom, 0=manuel"
+        },
+        "iha_kilitlenme": {
+            "type": "integer",
+            "enum": [
+                0,
+                1
+            ],
+            "description": "1=kilitli, 0=serbest"
+        },
+        "hedef_merkez_X": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hedef X piksel"
+        },
+        "hedef_merkez_Y": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hedef Y piksel"
+        },
+        "hedef_genislik": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hedef bbox genislik"
+        },
+        "hedef_yukseklik": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hedef bbox yukseklik"
+        },
+        "gps_saati": {
+            "$ref": "#/definitions/GpsSaati"
+        }
+    },
+    "definitions": {
+        "GpsSaati": {
+            "type": "object",
+            "description": "GPS saat bilgisi - gun YOKTUR!",
+            "required": [
+                "saat",
+                "dakika",
+                "saniye",
+                "milisaniye"
+            ],
+            "properties": {
+                "saat": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 23
+                },
+                "dakika": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                },
+                "saniye": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                },
+                "milisaniye": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 999
+                }
+            },
+            "additionalProperties": false
+        }
+    }
+}

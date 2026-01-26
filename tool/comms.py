@@ -132,15 +132,30 @@ class CommsClient:
     
     def get_local_server_time(self) -> dict:
         """
-        Fallback: Lokal zamandan sunucu saati formatı üret.
-        Sunucu erişilemezse kullanılır.
+        Kamikaze zamanları için lokal saat döndür.
+        NOT: Telemetri gps_saati ve kamikaze zamanlarında 'gun' alanı YOK!
         
         Returns:
-            dict: Sunucu saati formatında zaman bilgisi
+            dict: Zaman bilgisi (saat, dakika, saniye, milisaniye)
         """
         now = datetime.now()
         return {
-            "gun": now.day,
+            "saat": now.hour,
+            "dakika": now.minute,
+            "saniye": now.second,
+            "milisaniye": int(now.microsecond / 1000)
+        }
+    
+    def get_gps_time(self) -> dict:
+        """
+        Telemetri paketi için GPS saati döndür.
+        Dokümana göre: saat, dakika, saniye, milisaniye (gun YOK!)
+        
+        Returns:
+            dict: GPS saati formatında zaman
+        """
+        now = datetime.now()
+        return {
             "saat": now.hour,
             "dakika": now.minute,
             "saniye": now.second,
@@ -260,9 +275,12 @@ def format_server_time(time_dict: dict) -> str:
         time_dict: Sunucu saati formatında dict
         
     Returns:
-        str: "DD/HH:MM:SS.mmm" formatında string
+        str: "HH:MM:SS.mmm" veya "DD/HH:MM:SS.mmm" formatında string
     """
-    return f"{time_dict['gun']:02d}/{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
+    if 'gun' in time_dict:
+        return f"{time_dict['gun']:02d}/{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
+    else:
+        return f"{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
 
 
 # Mock client for testing
@@ -289,7 +307,7 @@ class MockCommsClient(CommsClient):
         return True, None
     
     def get_server_time(self) -> Tuple[Optional[dict], Optional[str]]:
-        """Mock sunucu saati döndür."""
+        """Mock sunucu saati döndür (gun dahil - sunucu cevabı)."""
         now = datetime.now()
         server_time = {
             "gun": now.day,
@@ -302,10 +320,19 @@ class MockCommsClient(CommsClient):
         return server_time, None
     
     def get_local_server_time(self) -> dict:
-        """Lokal zamandan sunucu saati formatı üret."""
+        """Kamikaze zamanları için lokal saat (gun YOK)."""
         now = datetime.now()
         return {
-            "gun": now.day,
+            "saat": now.hour,
+            "dakika": now.minute,
+            "saniye": now.second,
+            "milisaniye": int(now.microsecond / 1000)
+        }
+    
+    def get_gps_time(self) -> dict:
+        """Telemetri için GPS saati (gun YOK)."""
+        now = datetime.now()
+        return {
             "saat": now.hour,
             "dakika": now.minute,
             "saniye": now.second,

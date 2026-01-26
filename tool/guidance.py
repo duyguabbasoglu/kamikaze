@@ -18,6 +18,8 @@ class GuidanceCommand:
     pitch_cmd: float    # Pitch komutu (stub)
     is_centered: bool   # Hedef merkezde mi?
     distance_estimate: float  # Tahmini mesafe (bbox boyutundan)
+    pixel_x: int = 0    # Hedef merkez X piksel (telemetri için)
+    pixel_y: int = 0    # Hedef merkez Y piksel (telemetri için)
 
 
 class GuidanceCalculator:
@@ -161,7 +163,9 @@ class GuidanceCalculator:
             roll_cmd=roll_cmd,
             pitch_cmd=pitch_cmd,
             is_centered=is_centered,
-            distance_estimate=distance
+            distance_estimate=distance,
+            pixel_x=target_center[0],
+            pixel_y=target_center[1]
         )
         
         logger.debug(f"Guidance: error=({norm_x:.2f}, {norm_y:.2f}), "
