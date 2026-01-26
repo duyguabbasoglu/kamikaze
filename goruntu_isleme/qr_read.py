@@ -1,4 +1,4 @@
-# Teknofest SIHA Kamikaze - QR Reading Module
+# Teknofest SIHA - QR Reading Module
 # QR okuma ve perspektif düzeltme modülü
 
 import cv2
@@ -17,7 +17,7 @@ except ImportError:
     print("WARNING: pyzbar not installed. QR decoding will not work.")
     print("Install with: pip install pyzbar")
 
-logger = logging.getLogger('kamikaze.qr_read')
+logger = logging.getLogger('siha.qr_read')
 
 
 @dataclass

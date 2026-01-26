@@ -1,11 +1,11 @@
-# Kamikaze - Teknofest Savasan IHA 2026
+# SIHA - Teknofest Savasan IHA 2026
 
-Kamikaze gorev modulu - SIHA monorepo'nun bir parcasi.
+Savasan IHA yarismasi monorepo - Kamikaze gorev modulu dahil.
 
 ## Monorepo Yapisi
 
 ```
-kamikaze/
+siha/
 ├── goruntu_isleme/       # Tespit modulu
 │   ├── detection.py      # YOLOv8 nesne tespiti
 │   ├── qr_read.py        # QR kod okuma

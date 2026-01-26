@@ -1,4 +1,4 @@
-# Teknofest SIHA Kamikaze - Guidance Module
+# Teknofest SIHA - Guidance Module
 # Drone yönlendirme modülü
 
 import numpy as np
@@ -6,7 +6,7 @@ import logging
 from typing import Tuple, Optional
 from dataclasses import dataclass
 
-logger = logging.getLogger('kamikaze.guidance')
+logger = logging.getLogger('siha.guidance')
 
 
 @dataclass

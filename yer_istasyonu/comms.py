@@ -1,4 +1,4 @@
-# Teknofest SIHA Kamikaze - Communications Module
+# Teknofest SIHA - Communications Module
 # Sunucu haberleşme modülü
 
 import requests
@@ -7,7 +7,7 @@ from typing import Optional, Tuple, Dict, Any
 from dataclasses import dataclass
 from datetime import datetime
 
-logger = logging.getLogger('kamikaze.comms')
+logger = logging.getLogger('siha.comms')
 
 # Varsayılan sunucu adresi (yarışmada değişecek)
 DEFAULT_SERVER_URL = "http://127.0.0.25:5000"

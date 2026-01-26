@@ -1,4 +1,4 @@
-# Teknofest SIHA Kamikaze - Utils Module
+# Teknofest SIHA - Utils Module
 # Yardımcı fonksiyonlar
 
 import logging
@@ -11,7 +11,7 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
-logger = logging.getLogger('kamikaze')
+logger = logging.getLogger('siha')
 
 
 def get_gps_time() -> dict:

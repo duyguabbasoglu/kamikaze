@@ -1,4 +1,4 @@
-# Teknofest SIHA Kamikaze - Detection Module
+# Teknofest SIHA - Detection Module
 # YOLOv8 tespit modülü
 
 import cv2
@@ -8,7 +8,7 @@ from typing import Optional, List, Tuple
 from dataclasses import dataclass
 from pathlib import Path
 
-logger = logging.getLogger('kamikaze.detection')
+logger = logging.getLogger('siha.detection')
 
 # Class tanımları
 CLASS_STATION = 0   # Kutu/plaka dış yapısı (uzak tespit)
