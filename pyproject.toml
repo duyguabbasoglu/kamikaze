@@ -1,0 +1,86 @@
+[tool.poetry]
+name = "siha-kamikaze"
+version = "1.0.0"
+description = "Teknofest SIHA Kamikaze - Otonom Hedef Tespit ve Dalış Sistemi"
+authors = ["SIHA Team"]
+readme = "README.md"
+license = "MIT"
+packages = [
+    { include = "goruntu_isleme" },
+    { include = "otonom" },
+    { include = "yer_istasyonu" },
+    { include = "shared" },
+    { include = "data_gen" },
+]
+
+[tool.poetry.scripts]
+kamikaze-run = "otonom.kamikaze.cli:main"
+data-generate = "data_gen.data_generator:main"
+
+[tool.poetry.dependencies]
+python = "^3.10"
+opencv-python = "^4.8"
+numpy = "^1.20"
+pyzbar = "^0.1.9"
+requests = "^2.28"
+ultralytics = "^8.0"
+pydantic = "^2.0"
+pydantic-settings = "^2.0"
+python-dotenv = "^1.0"
+typer = {extras = ["all"], version = "^0.9"}
+qrcode = "^7.4"
+pillow = "^9.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^7.0"
+ruff = "^0.1"
+black = "^23.0"
+mypy = "^1.0"
+pre-commit = "^3.0"
+
+[tool.poetry.group.optional.dependencies]
+qrdet = "^2.0"
+albumentations = "^1.3"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+# ============================================
+# Tool Configurations
+# ============================================
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+]
+ignore = [
+    "E501",  # line too long (handled by black)
+]
+
+[tool.ruff.isort]
+known-first-party = ["goruntu_isleme", "otonom", "yer_istasyonu", "shared", "data_gen"]
+
+[tool.black]
+line-length = 100
+target-version = ["py310"]
+include = '\.pyi?$'
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"

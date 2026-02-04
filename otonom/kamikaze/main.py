@@ -10,15 +10,16 @@ Pipeline Akışı:
 4. Loop:
    - Frame al
    - Station/QR tespit et
+   - FSM state güncellemesi
    - QR görünürse decode dene
    - Guidance hesapla
    - Telemetri gönder (1 Hz)
 5. Decode başarılıysa → kamikaze_bilgisi gönder
 
 Kullanım:
-    python main.py                          # Gerçek mod
-    python main.py --mock                   # Mock test modu
-    python main.py --video path/to/video    # Video dosyasından
+    python -m otonom.kamikaze.main                    # Gerçek mod
+    python -m otonom.kamikaze.main --mock             # Mock test modu
+    python -m otonom.kamikaze.main --video path.mp4  # Video dosyasından
 """
 
 import cv2
@@ -30,12 +31,21 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+# Add project root to path
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
+
 # Modülleri import et
-from utils import Timer, FrameRateLimiter, logger
-from comms import CommsClient, MockCommsClient, KamikazeInfo
-from detection import YOLODetector, MockDetector, draw_detections, CLASS_STATION, CLASS_QR_CODE
-from qr_read import read_qr_from_frame, find_and_read_qr
-from guidance import GuidanceCalculator, MockGuidanceController
+from shared.utils import Timer, FrameRateLimiter, FPSTracker, logger
+from yer_istasyonu.comms import CommsClient, MockCommsClient, KamikazeInfo
+from goruntu_isleme.detection import (
+    YOLODetector, MockDetector, draw_detections, 
+    CLASS_STATION, CLASS_QR_CODE, is_lock_valid, get_lock_area_ratio
+)
+from goruntu_isleme.qr_read import read_qr_from_frame, find_and_read_qr
+from goruntu_isleme.scanner import scan_qr_with_contours
+from otonom.guidance import GuidanceCalculator, MockGuidanceController
+from otonom.kamikaze.state_machine import KamikazeFSM, KamikazeState
 
 # Logging ayarları
 logging.basicConfig(
@@ -85,12 +95,19 @@ class KamikazePipeline:
         self.telemetry_limiter = FrameRateLimiter(fps=1.0)  # 1 Hz
         self.qr_deadline_timer = Timer(deadline_seconds=2.0)
         
+        # State Machine (FSM)
+        self.fsm = KamikazeFSM()
+        
+        # FPS Tracking
+        self.fps_tracker = FPSTracker(window_size=30)
+        
         # Durum değişkenleri
         self.is_running = False
         self.qr_decoded = False
         self.decoded_qr_text: Optional[str] = None
         self.dive_started = False
         self.dive_start_time: Optional[dict] = None
+        self.current_lock_valid = False
         
         # İstatistikler
         self.frame_count = 0
@@ -146,15 +163,21 @@ class KamikazePipeline:
         Returns:
             dict: İşlem sonuçları
         """
+        # FPS tracking
+        current_fps = self.fps_tracker.tick()
+        
         self.frame_count += 1
         result = {
             'frame_id': self.frame_count,
             'station_detected': False,
+            'station_lock_valid': False,
             'qr_detected': False,
             'qr_decoded': False,
             'qr_text': None,
             'guidance_cmd': None,
-            'detections': []
+            'detections': [],
+            'fsm_state': self.fsm.state.name,
+            'fps': current_fps
         }
         
         # Frame boyutunu güncelle
@@ -167,14 +190,23 @@ class KamikazePipeline:
         
         # Station tespiti
         station = self.detector.get_station_detection(detections)
+        station_bbox_w, station_bbox_h = 0, 0
+        
         if station:
             result['station_detected'] = True
             self.detection_count += 1
             
+            # %5 alan kuralı kontrolü
+            self.current_lock_valid = is_lock_valid(station.bbox, frame.shape)
+            result['station_lock_valid'] = self.current_lock_valid
+            
+            station_bbox_w = station.bbox[2]
+            station_bbox_h = station.bbox[3]
+            
             # Guidance hesapla
             cmd = self.guidance.compute_guidance_command(
                 station.center,
-                bbox_size=(station.bbox[2], station.bbox[3])
+                bbox_size=(station_bbox_w, station_bbox_h)
             )
             result['guidance_cmd'] = cmd
             
@@ -187,7 +219,7 @@ class KamikazePipeline:
             result['qr_detected'] = True
             self.qr_attempt_count += 1
             
-            # QR decode dene
+            # QR decode dene (YOLO bbox ile)
             qr_result = read_qr_from_frame(frame, bbox=qr.bbox)
             
             if qr_result:
@@ -197,7 +229,18 @@ class KamikazePipeline:
                 self.qr_decoded = True
                 logger.info(f"QR DECODED: {qr_result.text}")
         
-        # Fallback: Model QR bulamadıysa pyzbar ile direkt dene
+        # Fallback 1: Contour tabanlı scanner dene
+        if not result['qr_decoded'] and not self.qr_decoded:
+            scanner_bbox = station.bbox if station else None
+            scanner_result = scan_qr_with_contours(frame, bbox=scanner_bbox)
+            if scanner_result:
+                result['qr_decoded'] = True
+                result['qr_text'] = scanner_result['text']
+                self.decoded_qr_text = scanner_result['text']
+                self.qr_decoded = True
+                logger.info(f"QR DECODED (contour scanner): {scanner_result['text']}")
+        
+        # Fallback 2: pyzbar tüm frame tarama
         if not result['qr_decoded'] and not self.qr_decoded:
             fallback_result = find_and_read_qr(frame)
             if fallback_result:
@@ -205,12 +248,24 @@ class KamikazePipeline:
                 result['qr_text'] = fallback_result.text
                 self.decoded_qr_text = fallback_result.text
                 self.qr_decoded = True
-                logger.info(f"QR DECODED (fallback): {fallback_result.text}")
+                logger.info(f"QR DECODED (pyzbar fallback): {fallback_result.text}")
+        
+        # FSM güncelle
+        self.fsm.update(
+            station_detected=result['station_detected'],
+            station_lock_valid=result['station_lock_valid'],
+            qr_detected=result['qr_detected'],
+            qr_decoded=result['qr_decoded'],
+            qr_text=result['qr_text']
+        )
+        result['fsm_state'] = self.fsm.state.name
         
         # Telemetri gönder (1 Hz)
         if self.telemetry_limiter.should_send():
             # Yarışma dokümanına uygun telemetri alanları
-            # NOT: Placeholder değerler - gerçek uçuşta GPS/IMU'dan alınacak
+            # %5 alan kuralına göre kilitlenme durumu
+            lock_status = 1 if (result['station_detected'] and result['station_lock_valid']) else 0
+            
             telemetry_data = {
                 'takim_numarasi': self.comms._team_id or 0,
                 'iha_enlem': 0.0,           # GPS'ten - ondalık enlem
@@ -222,12 +277,12 @@ class KamikazePipeline:
                 'iha_hiz': 0,               # Yer hızı m/s
                 'iha_batarya': 100,         # Batarya yüzdesi
                 'iha_otonom': 1,            # 1=otonom, 0=manuel
-                'iha_kilitlenme': 1 if result['station_detected'] else 0,
+                'iha_kilitlenme': lock_status,
                 'hedef_merkez_X': result['guidance_cmd'].pixel_x if result['guidance_cmd'] else 0,
                 'hedef_merkez_Y': result['guidance_cmd'].pixel_y if result['guidance_cmd'] else 0,
-                'hedef_genislik': 0,        # Hedef bbox genişlik
-                'hedef_yukseklik': 0,       # Hedef bbox yükseklik
-                'gps_saati': self.comms.get_gps_time()  # saat/dakika/saniye/milisaniye (gun YOK!)
+                'hedef_genislik': station_bbox_w,
+                'hedef_yukseklik': station_bbox_h,
+                'gps_saati': self.comms.get_gps_time()
             }
             self.comms.send_telemetry(telemetry_data)
         
@@ -459,6 +514,8 @@ class KamikazePipeline:
     
     def print_stats(self) -> None:
         """İstatistikleri yazdır."""
+        fps_stats = self.fps_tracker.get_stats()
+        
         print("\n" + "=" * 50)
         print("PIPELINE STATISTICS")
         print("=" * 50)
@@ -468,6 +525,10 @@ class KamikazePipeline:
         print(f"QR decoded: {self.qr_decoded}")
         if self.decoded_qr_text:
             print(f"QR text: {self.decoded_qr_text}")
+        print("-" * 50)
+        print(f"FPS - Avg: {fps_stats['avg']:.1f}, Min: {fps_stats['min']:.1f}, Max: {fps_stats['max']:.1f}")
+        print(f"FSM Final State: {self.fsm.state.name}")
+        print(f"FSM Status: {self.fsm.get_status_text()}")
         print("=" * 50 + "\n")
     
     def cleanup(self) -> None:

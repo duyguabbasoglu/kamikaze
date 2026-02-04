@@ -19,6 +19,47 @@ CLASS_NAMES = {
     CLASS_QR_CODE: "QR_Code"
 }
 
+# Kilitlenme kuralları (şartname)
+LOCK_COLOR_BGR = (0, 0, 255)  # #FF0000 in BGR
+MIN_LOCK_AREA_RATIO = 0.05    # %5 minimum alan kuralı
+
+
+def is_lock_valid(bbox: tuple, frame_shape: tuple) -> bool:
+    """
+    Hedef alanı frame'in %5'inden büyük mü kontrol et.
+    
+    Şartname: Hedef (w*h) toplam alanın %5'inden küçükse 
+    kilitlenme "Geçersiz" sayılacak.
+    
+    Args:
+        bbox: (x, y, w, h) format bounding box
+        frame_shape: (height, width, ...) frame shape
+        
+    Returns:
+        bool: True ise kilitlenme geçerli
+    """
+    x, y, w, h = bbox
+    bbox_area = w * h
+    frame_area = frame_shape[0] * frame_shape[1]
+    
+    if frame_area == 0:
+        return False
+    
+    ratio = bbox_area / frame_area
+    return ratio >= MIN_LOCK_AREA_RATIO
+
+
+def get_lock_area_ratio(bbox: tuple, frame_shape: tuple) -> float:
+    """Hedef alanının frame alanına oranını döndür."""
+    x, y, w, h = bbox
+    bbox_area = w * h
+    frame_area = frame_shape[0] * frame_shape[1]
+    
+    if frame_area == 0:
+        return 0.0
+    
+    return bbox_area / frame_area
+
 
 @dataclass
 class Detection:
@@ -256,7 +297,8 @@ class MockDetector:
 
 def draw_detections(frame: np.ndarray, 
                     detections: List[Detection],
-                    colors: Optional[dict] = None) -> np.ndarray:
+                    colors: Optional[dict] = None,
+                    show_lock_state: bool = True) -> np.ndarray:
     """
     Frame üzerine tespit sonuçlarını çiz.
     
@@ -264,6 +306,7 @@ def draw_detections(frame: np.ndarray,
         frame: Girdi frame
         detections: Tespit listesi
         colors: Sınıf renkleri dict'i
+        show_lock_state: Lock durumunu göster (%5 kuralı)
         
     Returns:
         np.ndarray: Çizim yapılmış frame
@@ -278,19 +321,41 @@ def draw_detections(frame: np.ndarray,
     
     for det in detections:
         x, y, w, h = det.bbox
-        color = colors.get(det.class_id, (255, 255, 255))
+        
+        # Lock state kontrol
+        lock_valid = True
+        if show_lock_state:
+            lock_valid = is_lock_valid(det.bbox, frame.shape)
+        
+        # Lock durumuna göre renk seç
+        if det.class_id == CLASS_STATION:
+            if lock_valid:
+                color = LOCK_COLOR_BGR  # Kilitlenme geçerli: #FF0000
+            else:
+                color = (128, 128, 128)  # Kilitlenme geçersiz: Gri
+        else:
+            color = colors.get(det.class_id, (255, 255, 255))
         
         # Bbox çiz
-        cv2.rectangle(result, (x, y), (x + w, y + h), color, 2)
+        thickness = 3 if lock_valid else 1
+        cv2.rectangle(result, (x, y), (x + w, y + h), color, thickness)
         
         # Label çiz
-        label = f"{det.class_name}: {det.confidence:.2f}"
+        lock_status = "" if not show_lock_state else (" [LOCK]" if lock_valid else " [INVALID]")
+        label = f"{det.class_name}: {det.confidence:.2f}{lock_status}"
         cv2.putText(result, label, (x, y - 10),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
         
         # Merkez çiz
         cx, cy = det.center
         cv2.circle(result, (cx, cy), 5, color, -1)
+        
+        # Lock oranı göster
+        if show_lock_state and det.class_id == CLASS_STATION:
+            ratio = get_lock_area_ratio(det.bbox, frame.shape)
+            ratio_text = f"Area: {ratio*100:.1f}%"
+            cv2.putText(result, ratio_text, (x, y + h + 15),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1)
     
     return result
 

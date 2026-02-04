@@ -206,3 +206,114 @@ class FrameRateLimiter:
     def reset(self) -> None:
         """Rate limiter'ı sıfırla."""
         self.last_time = None
+
+
+class FPSTracker:
+    """
+    FPS ölçümü için moving average tracker.
+    
+    Kullanım:
+        fps_tracker = FPSTracker(window_size=30)
+        while True:
+            # frame işle
+            current_fps = fps_tracker.tick()
+            print(f"FPS: {current_fps:.1f}")
+    """
+    
+    def __init__(self, window_size: int = 30):
+        """
+        FPSTracker başlat.
+        
+        Args:
+            window_size: Moving average pencere boyutu
+        """
+        self.window_size = window_size
+        self.timestamps: list = []
+        self.frame_times: list = []
+        self._last_tick: Optional[float] = None
+    
+    def tick(self) -> float:
+        """
+        Yeni frame işaretleyip anlık FPS döndür.
+        
+        Returns:
+            float: Anlık FPS değeri
+        """
+        now = time.time()
+        
+        if self._last_tick is not None:
+            frame_time = now - self._last_tick
+            self.frame_times.append(frame_time)
+            
+            # Pencere boyutunu aş
+            if len(self.frame_times) > self.window_size:
+                self.frame_times.pop(0)
+        
+        self._last_tick = now
+        self.timestamps.append(now)
+        
+        # Eski timestamp'ları temizle
+        if len(self.timestamps) > self.window_size:
+            self.timestamps.pop(0)
+        
+        return self.get_current_fps()
+    
+    def get_current_fps(self) -> float:
+        """Anlık FPS (son frame'e göre)."""
+        if len(self.frame_times) < 1:
+            return 0.0
+        
+        return 1.0 / self.frame_times[-1] if self.frame_times[-1] > 0 else 0.0
+    
+    def get_avg_fps(self) -> float:
+        """Moving average FPS."""
+        if len(self.frame_times) < 1:
+            return 0.0
+        
+        avg_frame_time = sum(self.frame_times) / len(self.frame_times)
+        return 1.0 / avg_frame_time if avg_frame_time > 0 else 0.0
+    
+    def get_stats(self) -> dict:
+        """
+        FPS istatistikleri.
+        
+        Returns:
+            dict: {
+                'current': float,
+                'avg': float,
+                'min': float,
+                'max': float,
+                'frame_count': int
+            }
+        """
+        if len(self.frame_times) < 1:
+            return {
+                'current': 0.0,
+                'avg': 0.0,
+                'min': 0.0,
+                'max': 0.0,
+                'frame_count': 0
+            }
+        
+        fps_values = [1.0 / ft if ft > 0 else 0.0 for ft in self.frame_times]
+        
+        return {
+            'current': self.get_current_fps(),
+            'avg': self.get_avg_fps(),
+            'min': min(fps_values),
+            'max': max(fps_values),
+            'frame_count': len(self.timestamps)
+        }
+    
+    def reset(self) -> None:
+        """Tracker'ı sıfırla."""
+        self.timestamps = []
+        self.frame_times = []
+        self._last_tick = None
+    
+    def log_stats(self) -> None:
+        """FPS istatistiklerini logla."""
+        stats = self.get_stats()
+        logger.info(f"FPS Stats - Avg: {stats['avg']:.1f}, "
+                   f"Min: {stats['min']:.1f}, Max: {stats['max']:.1f}, "
+                   f"Frames: {stats['frame_count']}")

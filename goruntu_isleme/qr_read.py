@@ -19,6 +19,15 @@ except ImportError:
 
 logger = logging.getLogger('siha.qr_read')
 
+# qrdet import
+try:
+    from qrdet import QRDetector
+    QRDET_AVAILABLE = True
+except ImportError:
+    QRDET_AVAILABLE = False
+    logger.warning("qrdet not installed. Robust QR detection will not work.")
+
+
 
 @dataclass
 class QRResult:
@@ -27,6 +36,48 @@ class QRResult:
     confidence: float            # Güvenilirlik skoru (0-1)
     bbox: Tuple[int, int, int, int]  # (x, y, w, h) orijinal bbox
     corners: Optional[np.ndarray] = None  # 4 köşe koordinatları
+
+
+class RobustQRDetector:
+    """
+    qrdet kütüphanesi wrapper'ı.
+    YOLOv8 tabanlı hassas QR tespiti sağlar.
+    """
+    
+    def __init__(self, model_size: str = 'n'):
+        """
+        Args:
+            model_size: Model boyutu ('n', 's', 'm', 'l', 'x'). Default 'n' (nano) for speed.
+        """
+        self.detector = None
+        self.is_loaded = False
+        
+        if QRDET_AVAILABLE:
+            try:
+                self.detector = QRDetector(model_size=model_size)
+                self.is_loaded = True
+                logger.info(f"RobustQRDetector loaded ({model_size})")
+            except Exception as e:
+                logger.error(f"Failed to load QRDetector: {e}")
+    
+    def detect(self, frame: np.ndarray) -> List[dict]:
+        """
+        QR tespiti yap.
+        
+        Returns:
+            List[dict]: qrdet çıktıları (bbox_xyxy, confidence, polygon_xy, vb.)
+        """
+        if not self.is_loaded:
+            return []
+            
+        try:
+            # qrdet detect returns list of dicts
+            detections = self.detector.detect(image=frame, is_bgr=True)
+            return detections
+        except Exception as e:
+            logger.error(f"Robust QR detection failed: {e}")
+            return []
+
 
 
 def extract_qr_region(frame: np.ndarray, 
@@ -60,7 +111,7 @@ def extract_qr_region(frame: np.ndarray,
 
 def extract_qr_region_from_corners(frame: np.ndarray,
                                     corners: np.ndarray,
-                                    output_size: int = 256) -> np.ndarray:
+                                    output_size: int = 300) -> np.ndarray:
     """
     4 köşe koordinatından QR bölgesini perspektif düzelterek çıkar.
     
@@ -289,22 +340,80 @@ def find_and_read_qr(frame: np.ndarray) -> Optional[QRResult]:
     
     return None
 
+def find_and_read_qr_robust(frame: np.ndarray, 
+                            detector: RobustQRDetector) -> Optional[QRResult]:
+    """
+    RobustQRDetector kullanarak QR ara ve oku.
+    
+    Args:
+        frame: Girdi frame
+        detector: Yüklü RobustQRDetector örneği
+        
+    Returns:
+        Optional[QRResult]: QR sonucu veya None
+    """
+    if not detector.is_loaded:
+        return None
+        
+    detections = detector.detect(frame)
+    if not detections:
+        return None
+        
+    # En yüksek güvenilirlikli tespiti al
+    # qrdet confidence score'a göre sıralı dönmeyebilir, emin olalım
+    best_det = max(detections, key=lambda x: x['confidence'])
+    
+    # Köşe noktaları (quad_xy veya polygon_xy)
+    # quad_xy her zaman 4 nokta verir (numpy array)
+    corners = best_det.get('quad_xy')
+    
+    if corners is None:
+        return None
+        
+    # Perspektif düzeltme ile kırp
+    qr_region = extract_qr_region_from_corners(frame, corners)
+    
+    # Decode dene
+    text = decode_qr_with_preprocessing(qr_region)
+    
+    if text:
+        # Bbox hesapla (x1, y1, x2, y2) -> (x, y, w, h)
+        x1, y1, x2, y2 = map(int, best_det['bbox_xyxy'])
+        bbox = (x1, y1, x2 - x1, y2 - y1)
+        
+        return QRResult(
+            text=text,
+            confidence=float(best_det['confidence']),
+            bbox=bbox,
+            corners=corners
+        )
+        
+    return None
+
 
 if __name__ == "__main__":
     # Test kodu
     print(f"pyzbar available: {PYZBAR_AVAILABLE}")
+    print(f"qrdet available: {QRDET_AVAILABLE}")
     
     # Test görüntüsü oluştur (basit bir pattern)
-    test_img = np.ones((300, 300), dtype=np.uint8) * 255
-    cv2.rectangle(test_img, (50, 50), (250, 250), 0, -1)
-    cv2.rectangle(test_img, (60, 60), (240, 240), 255, -1)
+    test_img = np.ones((300, 300, 3), dtype=np.uint8) * 255
+    cv2.rectangle(test_img, (50, 50), (250, 250), (0, 0, 0), -1)
+    cv2.rectangle(test_img, (60, 60), (240, 240), (255, 255, 255), -1)
     
     # Preprocessing test
     preprocessed = preprocess_qr(test_img)
     print(f"Preprocessed shape: {preprocessed.shape}")
     
-    # Decode test (bu pattern QR değil, None döner)
+    # Decode test
     result = decode_qr(test_img)
     print(f"Decode result (expected None): {result}")
+    
+    if QRDET_AVAILABLE:
+        print("Testing RobustQRDetector...")
+        det = RobustQRDetector(model_size='n')
+        # İlk çalıştırma model download edebilir
+        res = find_and_read_qr_robust(test_img, det)
+        print(f"Robust result: {res}")
     
     print("QR module loaded successfully!")

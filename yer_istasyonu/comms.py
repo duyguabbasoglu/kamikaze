@@ -1,385 +1,468 @@
-# Teknofest SIHA - Communications Module
-# Sunucu haberleşme modülü
+#!/usr/bin/env python3
+"""
+Teknofest SIHA - Communications Module (v2)
+Sunucu haberleşme modülü - timeout, retry, pydantic validation.
+
+Özellikler:
+- Timeout ayarı (connect, read ayrı)
+- Retry/backoff mekanizması
+- Pydantic payload validation
+- TelemetryProvider interface
+"""
+
+import logging
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 import requests
-import logging
-from typing import Optional, Tuple, Dict, Any
-from dataclasses import dataclass
-from datetime import datetime
+from pydantic import BaseModel, Field, ValidationError
 
-logger = logging.getLogger('siha.comms')
+logger = logging.getLogger(__name__)
 
-# Varsayılan sunucu adresi (yarışmada değişecek)
-DEFAULT_SERVER_URL = "http://127.0.0.25:5000"
+# ============================================
+# Pydantic Models (Payload Validation)
+# ============================================
+
+
+class ServerTime(BaseModel):
+    """Sunucu saati formatı."""
+
+    gun: int = Field(ge=1, le=31)
+    saat: int = Field(ge=0, le=23)
+    dakika: int = Field(ge=0, le=59)
+    saniye: int = Field(ge=0, le=59)
+    milisaniye: int = Field(ge=0, le=999)
+
+
+class GPSTime(BaseModel):
+    """GPS saati formatı (gun YOK!)."""
+
+    saat: int = Field(ge=0, le=23)
+    dakika: int = Field(ge=0, le=59)
+    saniye: int = Field(ge=0, le=59)
+    milisaniye: int = Field(ge=0, le=999)
+
+
+class TelemetryPayload(BaseModel):
+    """Telemetri paketi şeması."""
+
+    takim_numarasi: int
+    iha_enlem: float = Field(ge=-90, le=90)
+    iha_boylam: float = Field(ge=-180, le=180)
+    iha_irtifa: int = Field(ge=0)
+    iha_dikilme: int = Field(ge=-90, le=90)
+    iha_yonelme: int = Field(ge=0, le=360)
+    iha_yatis: int = Field(ge=-90, le=90)
+    iha_hiz: int = Field(ge=0)
+    iha_batarya: int = Field(ge=0, le=100)
+    iha_otonom: int = Field(ge=0, le=1)
+    iha_kilitlenme: int = Field(ge=0, le=1)
+    hedef_merkez_X: int = Field(ge=0)
+    hedef_merkez_Y: int = Field(ge=0)
+    hedef_genislik: int = Field(ge=0)
+    hedef_yukseklik: int = Field(ge=0)
+    gps_saati: GPSTime
+
+
+class KamikazePayload(BaseModel):
+    """Kamikaze bilgisi şeması."""
+
+    kamikazeBaslangicZamani: GPSTime
+    kamikazeBitisZamani: GPSTime
+    qrMetni: str = Field(min_length=1)
+
+
+class QRCoordinateResponse(BaseModel):
+    """QR koordinat yanıtı."""
+
+    enlem: float = Field(ge=-90, le=90)
+    boylam: float = Field(ge=-180, le=180)
+    irtifa: float = Field(ge=0)
+
+
+# ============================================
+# Data Classes
+# ============================================
 
 
 @dataclass
 class KamikazeInfo:
     """Kamikaze bilgisi veri yapısı."""
-    kamikazeBaslangicZamani: dict  # Sunucu saati formatında
-    kamikazeBitisZamani: dict      # Sunucu saati formatında
-    qrMetni: str                   # QR içeriği
+
+    kamikazeBaslangicZamani: dict
+    kamikazeBitisZamani: dict
+    qrMetni: str
 
 
 @dataclass
 class QRCoordinate:
     """QR koordinat bilgisi."""
+
     latitude: float
     longitude: float
     altitude: float
 
 
+# ============================================
+# Interfaces
+# ============================================
+
+
+class TelemetryProvider(Protocol):
+    """
+    Telemetri sağlayıcı interface.
+    MAVLink/DroneKit veya simülasyon implementasyonu için.
+    """
+
+    def get_position(self) -> Tuple[float, float, float]:
+        """(latitude, longitude, altitude) döndür."""
+        ...
+
+    def get_attitude(self) -> Tuple[float, float, float]:
+        """(pitch, yaw, roll) döndür."""
+        ...
+
+    def get_velocity(self) -> float:
+        """Yer hızı (m/s) döndür."""
+        ...
+
+    def get_battery(self) -> int:
+        """Batarya yüzdesi döndür."""
+        ...
+
+    def is_autonomous(self) -> bool:
+        """Otonom mod mu?"""
+        ...
+
+
+class MockTelemetryProvider:
+    """Mock telemetri sağlayıcı (test için)."""
+
+    def get_position(self) -> Tuple[float, float, float]:
+        return (39.925533, 32.866287, 100.0)
+
+    def get_attitude(self) -> Tuple[float, float, float]:
+        return (0, 0, 0)
+
+    def get_velocity(self) -> float:
+        return 10.0
+
+    def get_battery(self) -> int:
+        return 100
+
+    def is_autonomous(self) -> bool:
+        return True
+
+
+# ============================================
+# HTTP Client with Retry
+# ============================================
+
+
+@dataclass
+class RetryConfig:
+    """Retry konfigürasyonu."""
+
+    max_attempts: int = 3
+    backoff_seconds: List[float] = field(default_factory=lambda: [1.0, 2.0, 4.0])
+    retry_on_status: List[int] = field(default_factory=lambda: [500, 502, 503, 504])
+
+
+class HTTPClient:
+    """
+    Retry/timeout destekli HTTP client.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        timeout: Tuple[float, float] = (3.0, 10.0),
+        retry_config: Optional[RetryConfig] = None,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout  # (connect, read)
+        self.retry_config = retry_config or RetryConfig()
+        self.session = requests.Session()
+
+    def _request_with_retry(
+        self,
+        method: str,
+        endpoint: str,
+        **kwargs,
+    ) -> requests.Response:
+        """HTTP istek with retry."""
+        url = f"{self.base_url}{endpoint}"
+        kwargs.setdefault("timeout", self.timeout)
+
+        last_error = None
+        attempts = self.retry_config.max_attempts
+
+        for attempt in range(attempts):
+            try:
+                response = self.session.request(method, url, **kwargs)
+
+                # Retry on specific status codes
+                if response.status_code in self.retry_config.retry_on_status:
+                    if attempt < attempts - 1:
+                        wait = self.retry_config.backoff_seconds[
+                            min(attempt, len(self.retry_config.backoff_seconds) - 1)
+                        ]
+                        logger.warning(
+                            f"Retry {attempt + 1}/{attempts} after {wait}s "
+                            f"(status {response.status_code})"
+                        )
+                        time.sleep(wait)
+                        continue
+
+                return response
+
+            except requests.exceptions.RequestException as e:
+                last_error = e
+                if attempt < attempts - 1:
+                    wait = self.retry_config.backoff_seconds[
+                        min(attempt, len(self.retry_config.backoff_seconds) - 1)
+                    ]
+                    logger.warning(f"Retry {attempt + 1}/{attempts} after {wait}s: {e}")
+                    time.sleep(wait)
+
+        raise last_error or requests.exceptions.RequestException("Max retries exceeded")
+
+    def get(self, endpoint: str, **kwargs) -> requests.Response:
+        return self._request_with_retry("GET", endpoint, **kwargs)
+
+    def post(self, endpoint: str, **kwargs) -> requests.Response:
+        return self._request_with_retry("POST", endpoint, **kwargs)
+
+
+# ============================================
+# CommsClient
+# ============================================
+
+
 class CommsClient:
     """
     Yarışma sunucusuyla haberleşme istemcisi.
-    
-    Endpoints:
-        - POST /api/giris : Sisteme giriş (kadi/sifre)
-        - GET /api/qr_koordinati : QR hedef koordinatlarını al
-        - POST /api/kamikaze_bilgisi : Kamikaze sonucunu gönder
-        - POST /api/telemetri_gonder : Telemetri gönder
-        - GET /api/sunucusaati : Sunucu saatini al
+
+    Features:
+    - Timeout (connect, read ayrı)
+    - Retry/backoff (3 deneme)
+    - Pydantic payload validation
     """
-    
-    def __init__(self, server_url: str = DEFAULT_SERVER_URL, timeout: float = 5.0):
-        """
-        CommsClient'ı başlat.
-        
-        Args:
-            server_url: Sunucu adresi
-            timeout: HTTP istek timeout süresi (saniye)
-        """
-        self.server_url = server_url.rstrip('/')
-        self.timeout = timeout
-        self.session = requests.Session()
+
+    def __init__(
+        self,
+        server_url: str = "http://127.0.0.25:5000",
+        timeout: Tuple[float, float] = (3.0, 10.0),
+        max_retries: int = 3,
+    ):
+        self.http = HTTPClient(
+            base_url=server_url,
+            timeout=timeout,
+            retry_config=RetryConfig(max_attempts=max_retries),
+        )
         self.is_logged_in = False
-        self._team_id: Optional[str] = None
-        self._server_time_offset: float = 0.0  # Sunucu-lokal saat farkı
-        
-        logger.info(f"CommsClient initialized with server: {self.server_url}")
-    
+        self._team_id: Optional[int] = None
+
+        logger.info(f"CommsClient initialized: {server_url}, timeout={timeout}")
+
     def login(self, kadi: str, sifre: str) -> Tuple[bool, Optional[str]]:
-        """
-        Sisteme giriş yap.
-        
-        Args:
-            kadi: Kullanıcı adı
-            sifre: Şifre
-            
-        Returns:
-            Tuple[bool, Optional[str]]: (başarı durumu, hata mesajı)
-        """
+        """Sisteme giriş yap."""
         try:
-            url = f"{self.server_url}/api/giris"
-            payload = {
-                "kadi": kadi,
-                "sifre": sifre
-            }
-            
-            logger.info(f"Attempting login with kadi: {kadi}")
-            response = self.session.post(url, json=payload, timeout=self.timeout)
-            
+            payload = {"kadi": kadi, "sifre": sifre}
+            response = self.http.post("/api/giris", json=payload)
+
             if response.status_code == 200:
                 self.is_logged_in = True
                 self._team_id = kadi
-                logger.info("Login successful")
+                logger.info(f"Login successful: {kadi}")
                 return True, None
             else:
-                error_msg = f"Login failed with status {response.status_code}: {response.text}"
-                logger.error(error_msg)
-                return False, error_msg
-                
+                error = f"Login failed: {response.status_code}"
+                logger.error(error)
+                return False, error
+
         except requests.exceptions.RequestException as e:
-            error_msg = f"Login request failed: {str(e)}"
-            logger.error(error_msg)
-            return False, error_msg
-    
+            error = f"Login request failed: {e}"
+            logger.error(error)
+            return False, error
+
     def get_server_time(self) -> Tuple[Optional[dict], Optional[str]]:
-        """
-        Sunucu saatini al.
-        
-        Sunucu formatı: gun/saat/dakika/saniye/milisaniye
-        
-        Returns:
-            Tuple[Optional[dict], Optional[str]]: (sunucu saati, hata mesajı)
-        """
+        """Sunucu saatini al."""
         try:
-            url = f"{self.server_url}/api/sunucusaati"
-            
-            logger.info("Fetching server time")
-            response = self.session.get(url, timeout=self.timeout)
-            
+            response = self.http.get("/api/sunucusaati")
+
             if response.status_code == 200:
                 data = response.json()
-                server_time = {
-                    "gun": data.get('gun', 0),
-                    "saat": data.get('saat', 0),
-                    "dakika": data.get('dakika', 0),
-                    "saniye": data.get('saniye', 0),
-                    "milisaniye": data.get('milisaniye', 0)
-                }
-                logger.info(f"Server time received: {server_time}")
-                return server_time, None
+                # Validate
+                server_time = ServerTime(**data)
+                return server_time.model_dump(), None
             else:
-                error_msg = f"Failed to get server time: {response.status_code}"
-                logger.error(error_msg)
-                return None, error_msg
-                
+                return None, f"Failed: {response.status_code}"
+
+        except ValidationError as e:
+            return None, f"Invalid response: {e}"
         except requests.exceptions.RequestException as e:
-            error_msg = f"Server time request failed: {str(e)}"
-            logger.error(error_msg)
-            return None, error_msg
-    
-    def get_local_server_time(self) -> dict:
-        """
-        Kamikaze zamanları için lokal saat döndür.
-        NOT: Telemetri gps_saati ve kamikaze zamanlarında 'gun' alanı YOK!
-        
-        Returns:
-            dict: Zaman bilgisi (saat, dakika, saniye, milisaniye)
-        """
-        now = datetime.now()
-        return {
-            "saat": now.hour,
-            "dakika": now.minute,
-            "saniye": now.second,
-            "milisaniye": int(now.microsecond / 1000)
-        }
-    
+            return None, str(e)
+
     def get_gps_time(self) -> dict:
-        """
-        Telemetri paketi için GPS saati döndür.
-        Dokümana göre: saat, dakika, saniye, milisaniye (gun YOK!)
-        
-        Returns:
-            dict: GPS saati formatında zaman
-        """
+        """GPS saati döndür (lokal)."""
         now = datetime.now()
         return {
             "saat": now.hour,
             "dakika": now.minute,
             "saniye": now.second,
-            "milisaniye": int(now.microsecond / 1000)
+            "milisaniye": int(now.microsecond / 1000),
         }
-    
+
+    def get_local_server_time(self) -> dict:
+        """Kamikaze zamanları için lokal saat."""
+        return self.get_gps_time()
+
     def get_qr_coordinate(self) -> Tuple[Optional[QRCoordinate], Optional[str]]:
-        """
-        QR hedef koordinatlarını al.
-        
-        Returns:
-            Tuple[Optional[QRCoordinate], Optional[str]]: (koordinat, hata mesajı)
-        """
+        """QR hedef koordinatlarını al."""
         try:
-            url = f"{self.server_url}/api/qr_koordinati"
-            
-            logger.info("Fetching QR coordinates")
-            response = self.session.get(url, timeout=self.timeout)
-            
+            response = self.http.get("/api/qr_koordinati")
+
             if response.status_code == 200:
                 data = response.json()
                 coord = QRCoordinate(
-                    latitude=data.get('qrEnlem', 0.0),
-                    longitude=data.get('qrBoylam', 0.0),
-                    altitude=0.0  # Dokümanda irtifa yok
+                    latitude=data.get("enlem", 0),
+                    longitude=data.get("boylam", 0),
+                    altitude=data.get("irtifa", 0),
                 )
-                logger.info(f"QR coordinate received: lat={coord.latitude}, lon={coord.longitude}, alt={coord.altitude}")
+                logger.info(f"QR coordinate: {coord}")
                 return coord, None
             else:
-                error_msg = f"Failed to get QR coordinates: {response.status_code}"
-                logger.error(error_msg)
-                return None, error_msg
-                
+                return None, f"Failed: {response.status_code}"
+
         except requests.exceptions.RequestException as e:
-            error_msg = f"QR coordinate request failed: {str(e)}"
-            logger.error(error_msg)
-            return None, error_msg
-    
-    def post_kamikaze_info(self, info: KamikazeInfo) -> Tuple[bool, Optional[str]]:
+            return None, str(e)
+
+    def send_telemetry(self, data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         """
-        Kamikaze bilgisini sunucuya gönder.
-        
-        KRITIK: Bu çağrı dalış bitiminden en geç 2 saniye sonra yapılmalı!
-        
+        Telemetri gönder (validated).
+
         Args:
-            info: Kamikaze bilgisi
-            
-        Returns:
-            Tuple[bool, Optional[str]]: (başarı durumu, hata mesajı)
+            data: Telemetri verisi (dict)
         """
         try:
-            url = f"{self.server_url}/api/kamikaze_bilgisi"
-            
-            payload = {
-                "kamikazeBaslangicZamani": info.kamikazeBaslangicZamani,
-                "kamikazeBitisZamani": info.kamikazeBitisZamani,
-                "qrMetni": info.qrMetni
-            }
-            
-            logger.info(f"Posting kamikaze info, QR text: {info.qrMetni}")
-            response = self.session.post(url, json=payload, timeout=self.timeout)
-            
+            # Validate before sending
+            payload = TelemetryPayload(**data)
+
+            response = self.http.post(
+                "/api/telemetri_gonder",
+                json=payload.model_dump(),
+            )
+
             if response.status_code == 200:
-                logger.info("Kamikaze info posted successfully")
                 return True, None
             else:
-                error_msg = f"Failed to post kamikaze info: {response.status_code} - {response.text}"
-                logger.error(error_msg)
-                return False, error_msg
-                
+                return False, f"Failed: {response.status_code}"
+
+        except ValidationError as e:
+            error = f"Invalid telemetry: {e}"
+            logger.error(error)
+            return False, error
         except requests.exceptions.RequestException as e:
-            error_msg = f"Kamikaze info post failed: {str(e)}"
-            logger.error(error_msg)
-            return False, error_msg
-    
-    def send_telemetry(self, data: Dict[str, Any]) -> bool:
-        """
-        Telemetri verisi gönder.
-        
-        NOT: 1 Hz'de gönderilmeli (2 Hz üstü 400 hatası döndürüyor)
-        
-        Args:
-            data: Telemetri verisi
-            
-        Returns:
-            bool: Başarı durumu
-        """
+            return False, str(e)
+
+    def send_kamikaze_info(self, info: KamikazeInfo) -> Tuple[bool, Optional[str]]:
+        """Kamikaze bilgisi gönder."""
         try:
-            url = f"{self.server_url}/api/telemetri_gonder"
-            
-            response = self.session.post(url, json=data, timeout=self.timeout)
-            
+            # Convert to payload
+            payload = KamikazePayload(
+                kamikazeBaslangicZamani=GPSTime(**info.kamikazeBaslangicZamani),
+                kamikazeBitisZamani=GPSTime(**info.kamikazeBitisZamani),
+                qrMetni=info.qrMetni,
+            )
+
+            response = self.http.post(
+                "/api/kamikaze_bilgisi",
+                json=payload.model_dump(),
+            )
+
             if response.status_code == 200:
-                return True
-            elif response.status_code == 400:
-                logger.warning("Telemetry rate too high! Reduce to 1 Hz")
-                return False
+                logger.info(f"Kamikaze info sent: {info.qrMetni}")
+                return True, None
             else:
-                logger.warning(f"Telemetry failed: {response.status_code}")
-                return False
-                
+                return False, f"Failed: {response.status_code}"
+
+        except ValidationError as e:
+            error = f"Invalid kamikaze info: {e}"
+            logger.error(error)
+            return False, error
         except requests.exceptions.RequestException as e:
-            logger.warning(f"Telemetry request failed: {str(e)}")
-            return False
-    
+            return False, str(e)
+
     def close(self) -> None:
-        """Session'ı kapat."""
-        self.session.close()
-        logger.info("CommsClient closed")
+        """Session kapat."""
+        self.http.session.close()
 
 
-def format_server_time(time_dict: dict) -> str:
-    """
-    Sunucu saati dict'ini string formatına çevir.
-    
-    Args:
-        time_dict: Sunucu saati formatında dict
-        
-    Returns:
-        str: "HH:MM:SS.mmm" veya "DD/HH:MM:SS.mmm" formatında string
-    """
-    if 'gun' in time_dict:
-        return f"{time_dict['gun']:02d}/{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
-    else:
-        return f"{time_dict['saat']:02d}:{time_dict['dakika']:02d}:{time_dict['saniye']:02d}.{time_dict['milisaniye']:03d}"
+# ============================================
+# Mock Client
+# ============================================
 
 
-# Mock client for testing
-class MockCommsClient(CommsClient):
-    """Test için mock haberleşme istemcisi."""
-    
-    def __init__(self):
-        self.server_url = "http://mock-server"
-        self.timeout = 1.0
+class MockCommsClient:
+    """Test için mock client."""
+
+    def __init__(self, *args, **kwargs):
         self.is_logged_in = False
-        self._team_id = None
-        self._mock_qr_coord = QRCoordinate(
-            latitude=39.925533,
-            longitude=32.866287,
-            altitude=0.0
-        )
-        self._mock_server_time = None
+        self._team_id: Optional[int] = None
         logger.info("MockCommsClient initialized")
-    
+
     def login(self, kadi: str, sifre: str) -> Tuple[bool, Optional[str]]:
         self.is_logged_in = True
         self._team_id = kadi
-        logger.info(f"[MOCK] Login successful for kadi: {kadi}")
+        logger.info(f"[MOCK] Login: {kadi}")
         return True, None
-    
+
     def get_server_time(self) -> Tuple[Optional[dict], Optional[str]]:
-        """Mock sunucu saati döndür (gun dahil - sunucu cevabı)."""
         now = datetime.now()
-        server_time = {
+        return {
             "gun": now.day,
             "saat": now.hour,
             "dakika": now.minute,
             "saniye": now.second,
-            "milisaniye": int(now.microsecond / 1000)
-        }
-        logger.info(f"[MOCK] Returning server time: {server_time}")
-        return server_time, None
-    
-    def get_local_server_time(self) -> dict:
-        """Kamikaze zamanları için lokal saat (gun YOK)."""
-        now = datetime.now()
-        return {
-            "saat": now.hour,
-            "dakika": now.minute,
-            "saniye": now.second,
-            "milisaniye": int(now.microsecond / 1000)
-        }
-    
+            "milisaniye": int(now.microsecond / 1000),
+        }, None
+
     def get_gps_time(self) -> dict:
-        """Telemetri için GPS saati (gun YOK)."""
         now = datetime.now()
         return {
             "saat": now.hour,
             "dakika": now.minute,
             "saniye": now.second,
-            "milisaniye": int(now.microsecond / 1000)
+            "milisaniye": int(now.microsecond / 1000),
         }
-    
+
+    def get_local_server_time(self) -> dict:
+        return self.get_gps_time()
+
     def get_qr_coordinate(self) -> Tuple[Optional[QRCoordinate], Optional[str]]:
-        logger.info(f"[MOCK] Returning QR coordinate: {self._mock_qr_coord}")
-        return self._mock_qr_coord, None
-    
-    def post_kamikaze_info(self, info: KamikazeInfo) -> Tuple[bool, Optional[str]]:
-        logger.info(f"[MOCK] Kamikaze info received - QR: {info.qrMetni}")
-        logger.info(f"[MOCK] Start time: {format_server_time(info.kamikazeBaslangicZamani)}")
-        logger.info(f"[MOCK] End time: {format_server_time(info.kamikazeBitisZamani)}")
+        return QRCoordinate(39.925533, 32.866287, 0.0), None
+
+    def send_telemetry(self, data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+        logger.debug("[MOCK] Telemetry sent")
         return True, None
-    
-    def send_telemetry(self, data: Dict[str, Any]) -> bool:
-        logger.debug(f"[MOCK] Telemetry sent: {data}")
-        return True
-    
+
+    def send_kamikaze_info(self, info: KamikazeInfo) -> Tuple[bool, Optional[str]]:
+        logger.info(f"[MOCK] Kamikaze info: {info.qrMetni}")
+        return True, None
+
     def close(self) -> None:
-        logger.info("[MOCK] MockCommsClient closed")
+        pass
 
 
 if __name__ == "__main__":
-    # Test mock client
+    # Test
+    logging.basicConfig(level=logging.DEBUG)
+
     client = MockCommsClient()
-    
-    # Login - artık kadi/sifre ile
-    success, error = client.login("test_user", "test_password")
-    print(f"Login: {success}")
-    
-    # Get server time
-    server_time, error = client.get_server_time()
-    print(f"Server time: {format_server_time(server_time)}")
-    
-    # Get QR coordinate
-    coord, error = client.get_qr_coordinate()
-    print(f"QR Coordinate: lat={coord.latitude}, lon={coord.longitude}")
-    
-    # Post kamikaze info - artık kamikazeBaslangicZamani/kamikazeBitisZamani ile
-    info = KamikazeInfo(
-        kamikazeBaslangicZamani=client.get_local_server_time(),
-        kamikazeBitisZamani=client.get_local_server_time(),
-        qrMetni="TEST_QR_CONTENT_123"
-    )
-    success, error = client.post_kamikaze_info(info)
-    print(f"Kamikaze info posted: {success}")
-    
-    client.close()
+    print(client.login("TEST", "test"))
+    print(client.get_server_time())
+    print(client.get_qr_coordinate())

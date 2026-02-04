@@ -22,6 +22,7 @@ wheels/
 
 # Virtual environments
 venv/
+.venv/
 ENV/
 env/
 
@@ -42,3 +43,25 @@ Thumbs.db
 *.pt
 *.onnx
 *.engine
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Debug runs
+runs/
+
+# Poetry
+poetry.lock
+
+# Pytest
+.pytest_cache/
+.coverage
+htmlcov/
+
+# MyPy
+.mypy_cache/
+
+# Ruff
+.ruff_cache/
