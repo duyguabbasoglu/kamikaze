@@ -65,3 +65,9 @@ htmlcov/
 
 # Ruff
 .ruff_cache/
+
+# Data (too large for git)
+data/raw_videos/
+data/frames/
+data/negative_samples/
+data/dataset/
