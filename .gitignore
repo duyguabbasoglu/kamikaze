@@ -71,3 +71,12 @@ data/raw_videos/
 data/frames/
 data/negative_samples/
 data/dataset/
+
+# Generated KTR outputs
+KTR_*.docx
+test_results/
+kamikaze_flow_diagram.png
+
+# Synth data (regenerable)
+data_gen/synth_images/
+data_gen/labels_yolo/

@@ -16,6 +16,7 @@ packages = [
 [tool.poetry.scripts]
 kamikaze-run = "otonom.kamikaze.cli:main"
 data-generate = "data_gen.data_generator:main"
+qr-demo = "goruntu_isleme.qr_demo_live:main"
 
 [tool.poetry.dependencies]
 python = "^3.10"
